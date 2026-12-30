@@ -1,4 +1,3 @@
-from copy import deepcopy
 from pathlib import Path
 import torch
 
@@ -35,22 +34,25 @@ class Scouts:
         scout_model = self.__move_to_cpu(scout_model)
 
         for layer in self.__sum:
-            difference = torch.sub(scout_model[layer], self.__base_model_params[layer])
+            # v2: compute in float32, so differences from bfloat16/float16 models are not rounded again
+            difference = torch.sub(
+                scout_model[layer].float(), self.__base_model_params[layer].float()
+            )
             self.__sum[layer] += self.__calculate_update_value(difference)
         self.__scout_count += 1
 
     def create_raw_guidance(
         self, device=None, path=DEFAULT_MODEL_DIR
     ) -> GuidanceMatrix:
-        for layer in self.__sum:
-            # self.__sum[layer] /= self.__scout_count
-            self.__sum[layer] = self.__sum[layer].float() / self.__scout_count
+        # v2: compute the mean on a new dict. v1 divided the running sum in place, so calling this twice divided
+        # twice, and adding scouts afterwards mixed sums and means.
+        if self.__scout_count == 0:
+            raise ValueError("No scouts were added: call add_scout() first")
+        guidance = {layer: self.__sum[layer].float() / self.__scout_count for layer in self.__sum}
         if self.should_save_guidance:
             path = Path(path) if path else self.path
-            torch.save(self.__sum, path / DEFAULT_RAW_GUIDANCE_PATH)
-        return (
-            {k: self.__sum[k].to(device) for k in self.__sum} if device else self.__sum
-        )
+            torch.save(guidance, path / DEFAULT_RAW_GUIDANCE_PATH)
+        return {k: guidance[k].to(device) for k in guidance} if device else guidance
 
     def __calculate_update_value(self, difference):
         if self.use_squared_differences:
@@ -64,10 +66,13 @@ class Scouts:
 
     @staticmethod
     def __move_to_cpu(model):
-        return {k: v.cpu() for k, v in model.state_dict().items()}
+        # v2: always copy. v1 used v.cpu(), which returns the SAME tensor when the model is already on the CPU, so
+        # the stored "base" changed whenever the model was trained afterwards (and the guidance became wrong).
+        return {k: v.detach().to("cpu", copy=True) for k, v in model.state_dict().items()}
 
     def __initialize_sum(self):
-        sum_model = deepcopy(self.__base_model_params)
-        for layer in sum_model:
-            sum_model[layer] *= 0
-        return sum_model
+        # v2: accumulate in float32 (v1 used the model's dtype, e.g. bfloat16, losing precision when adding scouts)
+        return {
+            layer: torch.zeros_like(value, dtype=torch.float32)
+            for layer, value in self.__base_model_params.items()
+        }

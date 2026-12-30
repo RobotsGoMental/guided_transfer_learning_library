@@ -145,5 +145,44 @@ class TestGuidedUpdate(unittest.TestCase):
             gtl.apply_guidance(model, {"weight": torch.ones(1, 2)})
 
 
+class TestScoutsV2(unittest.TestCase):
+    def test_base_is_copied_for_cpu_models(self):
+        base = torch.nn.Linear(4, 4)
+        scouts = gtl.create_scouts(base, should_save_guidance=False)
+        with torch.no_grad():
+            base.weight += 1.0                       # train the model after creating the scouts
+        scouts.add_scout(base)
+        g = scouts.create_raw_guidance()
+        self.assertTrue(torch.allclose(g["weight"], torch.ones(4, 4)))
+
+    def test_float32_sum_for_bfloat16_models(self):
+        base = torch.nn.Linear(4, 4).to(torch.bfloat16)
+        scouts = gtl.create_scouts(base, should_save_guidance=False)
+        scout = torch.nn.Linear(4, 4).to(torch.bfloat16)
+        scout.load_state_dict(base.state_dict())
+        with torch.no_grad():
+            scout.weight += 0.5
+        scouts.add_scout(scout)
+        g = scouts.create_raw_guidance()
+        self.assertEqual(g["weight"].dtype, torch.float32)
+        expected = (scout.weight.float() - base.weight.float()).pow(2)
+        self.assertTrue(torch.equal(g["weight"], expected))
+
+    def test_create_raw_guidance_twice_gives_same_result(self):
+        base = torch.nn.Linear(3, 3)
+        scouts = gtl.create_scouts(base, should_save_guidance=False)
+        for _ in range(2):
+            s = torch.nn.Linear(3, 3)
+            scouts.add_scout(s)
+        a = scouts.create_raw_guidance()
+        b = scouts.create_raw_guidance()
+        self.assertTrue(all(torch.equal(a[k], b[k]) for k in a))
+
+    def test_no_scouts_raises(self):
+        scouts = gtl.create_scouts(torch.nn.Linear(2, 2), should_save_guidance=False)
+        with self.assertRaises(ValueError):
+            scouts.create_raw_guidance()
+
+
 if __name__ == "__main__":
     unittest.main()
