@@ -96,5 +96,54 @@ class TestAdjustInPlace(unittest.TestCase):
                 os.chdir(old)
 
 
+class TestGuidedUpdate(unittest.TestCase):
+    def _train(self, optimizer_name, use_update):
+        torch.manual_seed(0)
+        model = torch.nn.Linear(3, 1, bias=False)
+        with torch.no_grad():
+            model.weight.fill_(1.0)
+        guidance = {"weight": torch.tensor([[0.0, 0.01, 1.0]])}
+        if optimizer_name == "adamw":
+            opt = torch.optim.AdamW(model.parameters(), lr=1e-2, weight_decay=0.01)
+        else:
+            opt = torch.optim.SGD(model.parameters(), lr=1e-2)
+        for _ in range(50):
+            opt.zero_grad()
+            model(torch.ones(1, 3)).sum().backward()
+            if use_update:
+                before = gtl.snapshot_parameters(model, guidance)
+                opt.step()
+                gtl.apply_guidance_to_update(model, guidance, before)
+            else:
+                gtl.apply_guidance(model, guidance)
+                opt.step()
+        return (1.0 - model.weight.detach()).abs()[0]
+
+    def test_adamw_update_mode_follows_guidance(self):
+        moved = self._train("adamw", use_update=True)
+        self.assertEqual(moved[0].item(), 0.0)                       # frozen, even with weight decay
+        self.assertAlmostEqual((moved[1] / moved[2]).item(), 0.01, places=3)
+
+    def test_adamw_gradient_mode_ignores_guidance_size(self):
+        moved = self._train("adamw", use_update=False)
+        self.assertGreater(moved[0].item(), 0.0)                     # weight decay moves the "frozen" weight
+        self.assertGreater((moved[1] / moved[2]).item(), 0.5)        # 0.01 moves about as much as 1.0
+
+    def test_sgd_both_modes_agree(self):
+        self.assertTrue(torch.allclose(self._train("sgd", True), self._train("sgd", False), atol=1e-6))
+
+    def test_apply_guidance_dtype(self):
+        model = torch.nn.Linear(2, 1).to(torch.bfloat16)
+        model(torch.ones(1, 2, dtype=torch.bfloat16)).sum().backward()
+        gtl.apply_guidance(model, {n: torch.ones_like(p, dtype=torch.float32) for n, p in model.named_parameters()})
+        self.assertEqual(model.weight.grad.dtype, torch.bfloat16)
+
+    def test_apply_guidance_missing_name(self):
+        model = torch.nn.Linear(2, 1)
+        model(torch.ones(1, 2)).sum().backward()
+        with self.assertRaises(KeyError):
+            gtl.apply_guidance(model, {"weight": torch.ones(1, 2)})
+
+
 if __name__ == "__main__":
     unittest.main()
