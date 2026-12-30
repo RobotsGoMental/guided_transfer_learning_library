@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from enum import Enum
 from typing import Union, Any
 
@@ -18,6 +19,7 @@ class Temp(Enum):
     and ending with the warmest "evaporating":
 
     "freezing" - Only top 1% of parameters with the highest guidance values are allowed to change.
+        (v2: exactly the top 1% by count; values equal to the layer minimum are never selected.)
     "icy" - Only the raw guidance values above the mean are allowed to change. Their values scale between 0.0 and
         maximum. (v2: implemented as documented; v1 kept values above HALF THE RANGE instead.)
     "icy_midrange" - The v1 "icy": keeps values above (max - min) / 2, scaled by 2. Kept to reproduce old results.
@@ -119,16 +121,25 @@ class AdjustGuidanceMatrix:
     def adjust_temperature_freezing(self, layer: str) -> None:
         """Only top 1% of parameters with the highest guidance values are allowed to change.
 
+        v2 fix: v1 used `value >= 99th percentile`. When most values are equal (for example a matrix that is mostly
+        zeros), the 99th percentile equals that common value, so EVERY value passed the test and the whole layer
+        became 1 (nothing frozen). v2 selects exactly the top 1% by count, and never selects values equal to the layer
+        minimum. A layer where all values are equal has no "top" values and becomes all 0.
+
         Args:
             layer (str): The name of the layer to adjust.
 
         Returns:
             None
         """
-        threshold = self.percentile(self.guidance_matrix[layer], 99)
-        self.guidance_matrix[layer] = torch.where(
-            self.guidance_matrix[layer] < threshold, 0.0, 1.0
-        )
+        g = self.guidance_matrix[layer]
+        flat = g.reshape(-1)
+        mask = torch.zeros_like(flat)
+        if flat.numel() > 0 and flat.max() > flat.min():
+            k = max(1, math.ceil(0.01 * flat.numel()))
+            values, indexes = torch.topk(flat, k)
+            mask[indexes[values > flat.min()]] = 1.0
+        self.guidance_matrix[layer] = mask.reshape(g.shape)
 
     def adjust_temperature_icy(self, layer: str) -> None:
         """Only the raw guidance values above the mean are allowed to change. Their values scale between 0.0 and

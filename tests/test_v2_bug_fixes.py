@@ -34,5 +34,29 @@ class TestIcy(unittest.TestCase):
         self.assertTrue(torch.equal(out, torch.zeros(10)))
 
 
+class TestFreezing(unittest.TestCase):
+    def test_exactly_top_one_percent(self):
+        w = torch.randperm(1000).float()
+        out = gtl.adjust_guidance_matrix({"w": w}, "raw", "freezing")["w"]
+        self.assertEqual(out.sum().item(), 10)
+        self.assertTrue(torch.equal(out.bool(), w >= 990))
+
+    def test_mostly_zero_matrix_is_not_all_ones(self):
+        w = torch.zeros(10000)
+        w[:50] = torch.rand(50) + 0.1          # 0.5% non-zero
+        out = gtl.adjust_guidance_matrix({"w": w}, "raw", "freezing")["w"]
+        self.assertEqual(out.sum().item(), 50)  # only the non-zero values (fewer than 1%)
+        self.assertTrue(torch.equal(out.bool(), w > 0))
+
+    def test_constant_layer_becomes_zero(self):
+        out = gtl.adjust_guidance_matrix({"w": torch.zeros(100)}, "raw", "freezing")["w"]
+        self.assertEqual(out.sum().item(), 0)
+
+    def test_keeps_shape(self):
+        out = gtl.adjust_guidance_matrix({"w": torch.rand(20, 30)}, "raw", "freezing")["w"]
+        self.assertEqual(tuple(out.shape), (20, 30))
+        self.assertEqual(out.sum().item(), 6)
+
+
 if __name__ == "__main__":
     unittest.main()
