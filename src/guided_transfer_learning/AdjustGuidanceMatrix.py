@@ -19,7 +19,8 @@ class Temp(Enum):
 
     "freezing" - Only top 1% of parameters with the highest guidance values are allowed to change.
     "icy" - Only the raw guidance values above the mean are allowed to change. Their values scale between 0.0 and
-        maximum.
+        maximum. (v2: implemented as documented; v1 kept values above HALF THE RANGE instead.)
+    "icy_midrange" - The v1 "icy": keeps values above (max - min) / 2, scaled by 2. Kept to reproduce old results.
     "chilly" - All guidance values are scaled between zero and maximum. This is a different way to enforce zero.
     "room" (temperature) - If room temperature is selected, parameter values are not changed. This is the default.
     "warm" - More freedom is given for parameter changes. The guiding values begin with the mean of the guidance values.
@@ -29,6 +30,7 @@ class Temp(Enum):
 
     FREEZING = "freezing"
     ICY = "icy"
+    ICY_MIDRANGE = "icy_midrange"
     CHILLY = "chilly"
     ROOM = "room"
     STEP = "step"
@@ -89,6 +91,7 @@ class AdjustGuidanceMatrix:
             Temp.CHILLY: self.adjust_temperature_chilly,
             Temp.ROOM: self.adjust_temperature_room,
             Temp.ICY: self.adjust_temperature_icy,
+            Temp.ICY_MIDRANGE: self.adjust_temperature_icy_midrange,
             Temp.FREEZING: self.adjust_temperature_freezing,
             Temp.STEP: self.adjust_temperature_freezing,
             Temp.WARM: self.adjust_temperature_warm,
@@ -130,6 +133,29 @@ class AdjustGuidanceMatrix:
     def adjust_temperature_icy(self, layer: str) -> None:
         """Only the raw guidance values above the mean are allowed to change. Their values scale between 0.0 and
         maximum.
+
+        v2 fix: v1 subtracted HALF THE RANGE, (max - min) / 2, not the mean, and multiplied by 2. After
+        normalization that keeps only values above 0.5 of the maximum. Guidance values are usually very skewed (most
+        are tiny), so v1 set almost every weight to 0. v2 does what the description says:
+            new = max(G - mean, 0) * max / (max - mean)     ->  values from 0 to max, only above the mean
+        The v1 behaviour is still available as temperature "icy_midrange".
+
+        Args:
+            layer (str): The name of the layer to adjust.
+
+        Returns:
+            None
+        """
+        g = self.guidance_matrix[layer]
+        mean, maximum = g.mean(), torch.amax(g)
+        if maximum > mean:
+            self.guidance_matrix[layer] = torch.clamp(g - mean, min=0) * (maximum / (maximum - mean))
+        else:
+            self.guidance_matrix[layer] = torch.zeros_like(g)   # all values equal: none is above the mean
+
+    def adjust_temperature_icy_midrange(self, layer: str) -> None:
+        """The v1 "icy" (kept unchanged so old results can be reproduced): keeps values above (max - min) / 2,
+        multiplied by 2. Negative results are set to 0 by apply_temperature.
 
         Args:
             layer (str): The name of the layer to adjust.
