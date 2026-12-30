@@ -88,6 +88,12 @@ def get_guidance_values(
 def apply_guidance(model: torch.nn.Module, guidance_matrix: GuidanceMatrix) -> None:
     """
     Multiply the gradient of each parameter in the model with the corresponding value in the guidance matrix.
+    Call it between loss.backward() and optimizer.step().
+
+    WARNING (v2): this works as intended with plain SGD (with or without momentum). With Adam/AdamW the guidance
+    size is mostly cancelled: Adam divides each gradient by a running estimate of its own size, so a weight whose
+    gradient is always multiplied by 0.01 moves almost as much as one multiplied by 1. AdamW's weight decay also
+    still moves weights whose guidance is 0. With Adam/AdamW, use apply_guidance_to_update() instead.
 
     Args:
         model (torch.nn.Module): The model whose parameters' gradients need to be adjusted.
@@ -97,10 +103,58 @@ def apply_guidance(model: torch.nn.Module, guidance_matrix: GuidanceMatrix) -> N
     - The guidance_matrix should have the same keys as the model's named_parameters.
     - The guidance_matrix values should be of the same shape as the corresponding parameter's gradient.
     - The gradient of each parameter will be multiplied element-wise with the corresponding value in the guidance_matrix.
+    - v2: the guidance is moved to the gradient's device and dtype, and a missing name gives a clear error.
     """
     for name, param in model.named_parameters():
         if param.grad is not None:
-            param.grad *= guidance_matrix[name]
+            if name not in guidance_matrix:
+                raise KeyError(f"No guidance for parameter '{name}'")
+            param.grad *= guidance_matrix[name].to(device=param.grad.device, dtype=param.grad.dtype)
+
+
+def snapshot_parameters(model: torch.nn.Module, guidance_matrix: GuidanceMatrix) -> dict[str, torch.Tensor]:
+    """
+    v2: copy the guided parameters right before optimizer.step(). Use with apply_guidance_to_update().
+
+    Returns:
+        dict: parameter name -> copy of its current values.
+    """
+    with torch.no_grad():
+        return {
+            name: param.detach().clone()
+            for name, param in model.named_parameters()
+            if param.requires_grad and name in guidance_matrix
+        }
+
+
+def apply_guidance_to_update(
+    model: torch.nn.Module, guidance_matrix: GuidanceMatrix, snapshot: dict[str, torch.Tensor]
+) -> None:
+    """
+    v2: apply the guidance to the change the optimizer just made, so it works with any optimizer (Adam, AdamW, SGD):
+
+        new_weight = old_weight + guidance * (weight_after_step - old_weight)
+
+    A guidance of 0.01 really gives a 100x smaller change, and a guidance of 0 gives no change at all, weight decay
+    included. With plain SGD (no momentum, no weight decay) this gives the same result as apply_guidance().
+
+    Example:
+        loss.backward()
+        before = gtl.snapshot_parameters(model, guidance_matrix)
+        optimizer.step()
+        gtl.apply_guidance_to_update(model, guidance_matrix, before)
+
+    Args:
+        model (torch.nn.Module): The model that was just updated by optimizer.step().
+        guidance_matrix (GuidanceMatrix): Guidance values, same names and shapes as model.named_parameters().
+        snapshot (dict): The output of snapshot_parameters(), taken right before optimizer.step().
+    """
+    with torch.no_grad():
+        for name, param in model.named_parameters():
+            if name in snapshot:
+                old = snapshot[name]
+                g = guidance_matrix[name].to(device=param.device, dtype=param.dtype)
+                param.copy_(old + g * (param - old))
 
 
 def plot_guidance_distribution(
@@ -148,10 +202,18 @@ def adjust_guidance_matrix(
     temperature: Temp | str = Temp.ROOM,
     slope=None,
     intercept=None,
-    should_save_guidance=True,
+    should_save_guidance=False,
+    inplace=True,
 ) -> GuidanceMatrix:
+    """Adjust a guidance matrix with a focus and a temperature (see AdjustGuidanceMatrix).
+
+    v2 changes: should_save_guidance now defaults to False (v1 defaulted to True here, so every call silently wrote
+    'guidance_matrix.pt' into the current folder: several GB for an LLM). New `inplace` argument: True (default, as in
+    v1) changes the given matrix and returns it; False leaves it untouched and returns a new matrix. A warning is
+    shown if the matrix was already adjusted.
+    """
     adjusted_matrix = AdjustGuidanceMatrix(
-        guidance_matrix, focus, temperature, slope, intercept, should_save_guidance
+        guidance_matrix, focus, temperature, slope, intercept, should_save_guidance, inplace
     )
     return adjusted_matrix.apply_focus_and_temperature()
 

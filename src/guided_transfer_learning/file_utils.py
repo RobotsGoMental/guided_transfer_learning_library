@@ -29,9 +29,10 @@ def save_guidance_matrix(
     return path
 
 
-def load_guidance_matrix(path: str = "", name: str = ""):
+def load_guidance_matrix(path: str = "", name: str = "", map_location=None):
+    """v2: optional map_location, e.g. "cpu", to load a large matrix without filling the GPU."""
     path = _get_file_path(path, name, DEFAULT_GUIDANCE_MATRIX_NAME)
-    return torch.load(path)
+    return torch.load(path, map_location=map_location)
 
 
 def _get_file_path(path: str, name: str, default_name: str) -> Path:
