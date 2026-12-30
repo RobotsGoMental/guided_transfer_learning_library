@@ -53,7 +53,8 @@ class TestSaveBase(unittest.TestCase):
         self.assertTrue(os.path.exists(save_path))
 
         # Load the saved matrix and verify
-        saved_matrix = torch.load(Path(temp_dir.name) / "test_matrix.pt")
+        # v2: weights_only=False because this test saves a whole nn.Module (PyTorch >= 2.6 refuses it by default)
+        saved_matrix = torch.load(Path(temp_dir.name) / "test_matrix.pt", weights_only=False)
         self.assertTrue(torch.equal(saved_matrix.weight, guidance_matrix.weight))
 
         temp_dir.cleanup()
