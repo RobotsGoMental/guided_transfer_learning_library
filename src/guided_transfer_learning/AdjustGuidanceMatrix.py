@@ -26,9 +26,13 @@ class Temp(Enum):
     "icy_midrange" - The v1 "icy": keeps values above (max - min) / 2, scaled by 2. Kept to reproduce old results.
     "chilly" - All guidance values are scaled between zero and maximum. This is a different way to enforce zero.
     "room" (temperature) - If room temperature is selected, parameter values are not changed. This is the default.
-    "warm" - More freedom is given for parameter changes. The guiding values begin with the mean of the guidance values.
-    "evaporating" - This is the least restricted form of guidance. Guiding matrix only lightly touches the learning
-        process. The guiding begin with the fourth quantile of the guiding matrix.
+    "warm" - More freedom is given for parameter changes. Computes 0.5 * G + (max - min) / 2, so for a normalized
+        matrix the values go from 0.5 to 1.0. (v2 note: the v1 text said "begin with the mean"; the code begins at
+        half of the range. The code is unchanged.)
+    "evaporating" - This is the least restricted form of guidance. Computes 0.25 * G + (max - min), so for a
+        normalized matrix the values go from 1.0 to 1.25: every update is kept and the largest ones are made
+        25% BIGGER. (v2 note: the v1 text said it begins "with the fourth quantile". The code is unchanged.)
+    "step" - Same as "freezing".
     """
 
     FREEZING = "freezing"
@@ -218,7 +222,9 @@ class AdjustGuidanceMatrix:
 
     def adjust_temperature_warm(self, layer: str) -> None:
         """
-        More freedom is given for parameter changes. The guiding values begin with the mean of the guidance values.
+        More freedom is given for parameter changes.
+        Computes 0.5 * G + (max - min) / 2: for a normalized matrix, values go from 0.5 to 1.0.
+        (The v1 text said "begin with the mean of the guidance values"; the code begins at half of the range.)
 
         Args:
             layer (str): The name of the layer to adjust.
@@ -238,8 +244,10 @@ class AdjustGuidanceMatrix:
 
     def adjust_temperature_evaporating(self, layer: str) -> None:
         """
-        This is the least restricted form of guidance. Guiding matrix only lightly touches the learning process. The
-        guiding begin with the fourth quantile of the guiding matrix.
+        This is the least restricted form of guidance.
+        Computes 0.25 * G + (max - min): for a normalized matrix, values go from 1.0 to 1.25, so every update is
+        kept and the largest ones are made up to 25% bigger.
+        (The v1 text said it begins "with the fourth quantile of the guiding matrix".)
 
         Args:
             layer (str): The name of the layer to adjust.
