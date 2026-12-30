@@ -58,5 +58,43 @@ class TestFreezing(unittest.TestCase):
         self.assertEqual(out.sum().item(), 6)
 
 
+class TestAdjustInPlace(unittest.TestCase):
+    def test_default_is_in_place_like_v1(self):
+        m = {"w": skewed_matrix()}
+        out = gtl.adjust_guidance_matrix(m, "zero_enforced_and_normalized", "icy")
+        self.assertIs(out, m)
+
+    def test_inplace_false_leaves_input_untouched(self):
+        w = skewed_matrix()
+        m = {"w": w.clone()}
+        out = gtl.adjust_guidance_matrix(m, "zero_enforced_and_normalized", "icy", inplace=False)
+        self.assertTrue(torch.equal(m["w"], w))
+        self.assertIsNot(out, m)
+
+    def test_warns_when_adjusted_twice(self):
+        m = {"w": skewed_matrix()}
+        gtl.adjust_guidance_matrix(m, "zero_enforced_and_normalized", "icy")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            gtl.adjust_guidance_matrix(m, "zero_enforced_and_normalized", "freezing")
+        self.assertTrue(any("already adjusted" in str(w.message) for w in caught))
+
+    def test_no_warning_first_time(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            gtl.adjust_guidance_matrix({"w": skewed_matrix()}, "zero_enforced_and_normalized", "icy")
+        self.assertFalse(any("already adjusted" in str(w.message) for w in caught))
+
+    def test_no_file_written_by_default(self):
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as d:
+            os.chdir(d)
+            try:
+                gtl.adjust_guidance_matrix({"w": torch.rand(5)}, "raw", "room")
+                self.assertFalse(os.path.exists("guidance_matrix.pt"))
+            finally:
+                os.chdir(old)
+
+
 if __name__ == "__main__":
     unittest.main()

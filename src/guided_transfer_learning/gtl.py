@@ -148,10 +148,18 @@ def adjust_guidance_matrix(
     temperature: Temp | str = Temp.ROOM,
     slope=None,
     intercept=None,
-    should_save_guidance=True,
+    should_save_guidance=False,
+    inplace=True,
 ) -> GuidanceMatrix:
+    """Adjust a guidance matrix with a focus and a temperature (see AdjustGuidanceMatrix).
+
+    v2 changes: should_save_guidance now defaults to False (v1 defaulted to True here, so every call silently wrote
+    'guidance_matrix.pt' into the current folder: several GB for an LLM). New `inplace` argument: True (default, as in
+    v1) changes the given matrix and returns it; False leaves it untouched and returns a new matrix. A warning is
+    shown if the matrix was already adjusted.
+    """
     adjusted_matrix = AdjustGuidanceMatrix(
-        guidance_matrix, focus, temperature, slope, intercept, should_save_guidance
+        guidance_matrix, focus, temperature, slope, intercept, should_save_guidance, inplace
     )
     return adjusted_matrix.apply_focus_and_temperature()
 

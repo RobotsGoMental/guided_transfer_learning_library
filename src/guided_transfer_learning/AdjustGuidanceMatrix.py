@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 from enum import Enum
 from typing import Union, Any
 
@@ -65,6 +66,8 @@ class AdjustGuidanceMatrix:
         slope (float): The slope value for adjustment. If not provided, no adjustment will be applied.
         intercept (float): The intercept value for adjustment. If not provided, no adjustment will be applied.
         should_save_guidance (bool): Whether or not to save the adjusted guidance. Default is False.
+        inplace (bool): True (default, same as v1): the given matrix is changed in place and also returned.
+            False: the given matrix is left untouched and a new adjusted matrix is returned.
 
     Example usage:
     ```python
@@ -82,7 +85,13 @@ class AdjustGuidanceMatrix:
         slope: float = None,
         intercept: float = None,
         should_save_guidance: bool = False,
+        inplace: bool = True,
     ):
+        self._previous_adjustment = next(
+            (getattr(t, "_gtl_adjusted", None) for t in guidance_matrix.values()), None
+        )
+        if not inplace:
+            guidance_matrix = {k: v.clone() for k, v in guidance_matrix.items()}
         self.guidance_matrix = guidance_matrix
         self.focus = self.__interpret_enum(Focus, focus)
         self.temperature = self.__interpret_enum(Temp, temperature)
@@ -338,11 +347,27 @@ class AdjustGuidanceMatrix:
         `apply_temperature` methods. If the flag `should_save_guidance` is set to `True`, the guidance matrix is saved
         to the file 'guidance_matrix.pt' using the torch.save() function.
 
+        v2: warns if the matrix was already adjusted before (adjusting twice compounds the two adjustments; for
+        example "icy" then "freezing" on the same matrix turned every value into 1 in v1).
+
         Returns:
             The guidance matrix after applying focus and temperature.
         """
+        previous = self._previous_adjustment
+        if previous is not None:
+            warnings.warn(
+                f"This guidance matrix was already adjusted ({previous}). Adjusting it again applies both "
+                f"adjustments one after the other. Reload the raw matrix, or use inplace=False, to adjust it once.",
+                stacklevel=3,
+            )
         self.apply_focus()
         self.apply_temperature()
+        label = f"focus={self.focus.value}, temperature={self.temperature.value}"
+        for layer in self.guidance_matrix:
+            try:
+                self.guidance_matrix[layer]._gtl_adjusted = label
+            except AttributeError:
+                pass
         if self.should_save_guidance:
             torch.save(self.guidance_matrix, "guidance_matrix.pt")
         return self.guidance_matrix
